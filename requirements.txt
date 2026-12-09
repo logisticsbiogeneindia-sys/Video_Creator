@@ -1,3 +1,5 @@
-
 streamlit
 yt-dlp
+opencv-python-headless
+streamlit-cropper
+Pillow
