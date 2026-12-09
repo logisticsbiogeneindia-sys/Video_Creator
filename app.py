@@ -4,8 +4,13 @@ import yt_dlp
 import subprocess
 import tempfile
 import os
+import glob
 import shutil
 import time
+
+# ---------------------------------
+# PAGE CONFIG
+# ---------------------------------
 
 st.set_page_config(
     page_title="Reaction Video Maker",
@@ -14,13 +19,13 @@ st.set_page_config(
 )
 
 st.title("🎬 Reaction Video Maker")
-st.caption("Create professional reaction videos online")
+st.caption("Create your own reaction videos online")
 
 st.divider()
 
-# -----------------------------
-# USER INPUT
-# -----------------------------
+# ---------------------------------
+# INPUT SECTION
+# ---------------------------------
 
 youtube_url = st.text_input(
     "YouTube Video URL",
@@ -36,7 +41,7 @@ col1, col2 = st.columns(2)
 
 with col1:
     position = st.selectbox(
-        "Reaction Position",
+        "Reaction Video Position",
         [
             "Bottom Right",
             "Bottom Left",
@@ -47,8 +52,10 @@ with col1:
 
 with col2:
     size = st.slider(
-        "Reaction Video Size",
-        15, 45, 25
+        "Reaction Video Size (%)",
+        min_value=15,
+        max_value=45,
+        value=25
     )
 
 st.subheader("Audio Settings")
@@ -57,21 +64,21 @@ col1, col2 = st.columns(2)
 
 with col1:
     main_volume = st.slider(
-        "YouTube Audio",
+        "YouTube Audio Volume",
         0.0, 2.0, 1.0, 0.1
     )
 
 with col2:
     reaction_volume = st.slider(
-        "Reaction Audio",
+        "Reaction Audio Volume",
         0.0, 2.0, 1.0, 0.1
     )
 
 st.divider()
 
-# -----------------------------
-# PROCESS VIDEO
-# -----------------------------
+# ---------------------------------
+# VIDEO PROCESSING
+# ---------------------------------
 
 if st.button(
     "🚀 Generate Reaction Video",
@@ -80,60 +87,144 @@ if st.button(
 ):
 
     if not youtube_url.strip():
-        st.error("Please enter YouTube URL.")
+        st.error("Please enter YouTube video URL.")
 
     elif uploaded_video is None:
-        st.error("Please upload reaction video.")
+        st.error("Please upload your reaction video.")
 
     else:
 
-        temp_dir = tempfile.mkdtemp(prefix="reaction_")
+        temp_dir = tempfile.mkdtemp(
+            prefix="reaction_"
+        )
 
         try:
 
-            youtube_file = os.path.join(
-                temp_dir, "youtube.mp4"
-            )
-
             reaction_file = os.path.join(
-                temp_dir, "reaction.mp4"
+                temp_dir,
+                "reaction.mp4"
             )
 
             output_file = os.path.join(
-                temp_dir, "final_video.mp4"
+                temp_dir,
+                "final_reaction.mp4"
             )
 
             progress = st.progress(0)
             status = st.empty()
 
-            # Save uploaded video
-            status.info("Saving uploaded video...")
+            # ---------------------------------
+            # SAVE REACTION VIDEO
+            # ---------------------------------
+
+            status.info("Saving uploaded reaction video...")
 
             with open(reaction_file, "wb") as f:
                 f.write(uploaded_video.getbuffer())
 
             progress.progress(10)
 
-            # Download YouTube video
-            status.info("Downloading authorized source video...")
+            # ---------------------------------
+            # DOWNLOAD YOUTUBE VIDEO
+            # ---------------------------------
+
+            status.info("Downloading YouTube video...")
 
             ydl_opts = {
-                "format": "best[ext=mp4]/best",
-                "outtmpl": youtube_file,
+                "format": "bv*+ba/b",
+                "outtmpl": os.path.join(
+                    temp_dir,
+                    "youtube.%(ext)s"
+                ),
+                "merge_output_format": "mp4",
                 "noplaylist": True,
                 "quiet": True,
-                "no_warnings": True
+                "no_warnings": True,
+                "retries": 5,
+                "fragment_retries": 5,
+                "socket_timeout": 30
             }
 
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.download([youtube_url])
 
-            if not os.path.exists(youtube_file):
-                raise Exception("Source video download failed.")
+            # Find downloaded video
+            possible_files = glob.glob(
+                os.path.join(temp_dir, "youtube.*")
+            )
+
+            possible_files = [
+                f for f in possible_files
+                if os.path.isfile(f)
+                and not f.endswith((".part", ".ytdl"))
+            ]
+
+            if not possible_files:
+                raise Exception(
+                    "YouTube video download failed."
+                )
+
+            youtube_file = possible_files[0]
 
             progress.progress(40)
 
-            # Position
+            # ---------------------------------
+            # GET VIDEO INFORMATION
+            # ---------------------------------
+
+            status.info("Checking video files...")
+
+            def get_media_info(path):
+                result = subprocess.run(
+                    [
+                        "ffprobe",
+                        "-v", "error",
+                        "-show_entries",
+                        "stream=codec_type",
+                        "-of", "csv=p=0",
+                        path
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True
+                )
+
+                streams = result.stdout.lower()
+
+                return {
+                    "video": "video" in streams,
+                    "audio": "audio" in streams
+                }
+
+            main_info = get_media_info(youtube_file)
+            reaction_info = get_media_info(reaction_file)
+
+            if not main_info["video"]:
+                raise Exception(
+                    "YouTube source has no video stream."
+                )
+
+            if not reaction_info["video"]:
+                raise Exception(
+                    "Reaction upload has no video stream."
+                )
+
+            if not main_info["audio"]:
+                raise Exception(
+                    "YouTube video has no audio track."
+                )
+
+            if not reaction_info["audio"]:
+                raise Exception(
+                    "Reaction video has no audio track."
+                )
+
+            progress.progress(50)
+
+            # ---------------------------------
+            # POSITION
+            # ---------------------------------
+
             positions = {
                 "Bottom Right": "W-w-20:H-h-20",
                 "Bottom Left": "20:H-h-20",
@@ -141,45 +232,74 @@ if st.button(
                 "Top Left": "20:20"
             }
 
-            overlay = positions[position]
+            overlay_position = positions[position]
 
-            # FFmpeg filter
+            # ---------------------------------
+            # VIDEO FILTER
+            # ---------------------------------
+
+            reaction_width = int(
+                1920 * size / 100
+            )
+
+            reaction_height = -2
+
             filter_complex = (
-                "[0:v]scale=1920:1080:"
+                "[0:v]"
+                "scale=1920:1080:"
                 "force_original_aspect_ratio=decrease,"
                 "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,"
                 "setsar=1[main];"
 
-                f"[1:v]scale=480:270:force_original_aspect_ratio=decrease,"
-                f"scale=iw*{size/25}:ih*{size/25},"
+                f"[1:v]scale={reaction_width}:{reaction_height},"
                 "setsar=1[reaction];"
 
-                f"[main][reaction]overlay={overlay}:eof_action=pass[v];"
+                f"[main][reaction]overlay={overlay_position}:"
+                "eof_action=pass[v];"
 
-                f"[0:a]volume={main_volume}[a0];"
-                f"[1:a]volume={reaction_volume}[a1];"
-                "[a0][a1]amix=inputs=2:duration=first:"
+                f"[0:a]volume={main_volume},"
+                "aresample=async=1:first_pts=0[a0];"
+
+                f"[1:a]volume={reaction_volume},"
+                "aresample=async=1:first_pts=0[a1];"
+
+                "[a0][a1]amix=inputs=2:"
+                "duration=first:"
                 "dropout_transition=2[a]"
             )
 
-            # Process
-            status.info("Combining videos. Please wait...")
+            # ---------------------------------
+            # FFMPEG COMMAND
+            # ---------------------------------
+
+            status.info(
+                "Combining YouTube and reaction videos..."
+            )
 
             command = [
                 "ffmpeg",
                 "-y",
+
                 "-i", youtube_file,
                 "-i", reaction_file,
-                "-filter_complex", filter_complex,
+
+                "-filter_complex",
+                filter_complex,
+
                 "-map", "[v]",
                 "-map", "[a]",
+
                 "-c:v", "libx264",
                 "-preset", "veryfast",
                 "-crf", "23",
+                "-pix_fmt", "yuv420p",
+
                 "-c:a", "aac",
                 "-b:a", "192k",
+
                 "-shortest",
                 "-movflags", "+faststart",
+
                 output_file
             ]
 
@@ -191,52 +311,99 @@ if st.button(
             )
 
             if result.returncode != 0:
-                raise Exception(result.stderr[-2500:])
+                raise Exception(
+                    result.stderr[-3000:]
+                )
 
             if not os.path.exists(output_file):
-                raise Exception("Final video was not generated.")
+                raise Exception(
+                    "Final video was not generated."
+                )
+
+            if os.path.getsize(output_file) == 0:
+                raise Exception(
+                    "Generated video is empty."
+                )
 
             progress.progress(100)
-            status.success("Your video is ready!")
 
-            # Preview
+            status.success(
+                "Your Reaction Video is Ready! 🎉"
+            )
+
+            # ---------------------------------
+            # PREVIEW
+            # ---------------------------------
+
+            st.divider()
+
             st.subheader("🎥 Final Video Preview")
 
             st.video(output_file)
 
-            # Download
-            st.subheader("⬇️ Download Your Video")
+            # ---------------------------------
+            # DOWNLOAD
+            # ---------------------------------
+
+            st.subheader("⬇️ Download Final Video")
 
             with open(output_file, "rb") as f:
 
-                st.download_button(
-                    label="Download Final Reaction Video",
-                    data=f,
-                    file_name="final_reaction_video.mp4",
-                    mime="video/mp4",
-                    use_container_width=True,
-                    type="primary"
-                )
+                video_data = f.read()
 
-            st.success("Video successfully generated!")
+            st.download_button(
+                label="⬇️ Download Reaction Video",
+                data=video_data,
+                file_name="final_reaction_video.mp4",
+                mime="video/mp4",
+                use_container_width=True,
+                type="primary"
+            )
+
+            st.success(
+                "Video successfully generated!"
+            )
+
+            # ---------------------------------
+            # CLEANUP
+            # ---------------------------------
+
+            # Download data is already held in memory.
+            # Remove temporary files after generation.
+            shutil.rmtree(
+                temp_dir,
+                ignore_errors=True
+            )
 
         except subprocess.TimeoutExpired:
-            st.error("Processing timed out. Try a shorter video.")
+
+            shutil.rmtree(
+                temp_dir,
+                ignore_errors=True
+            )
+
+            st.error(
+                "Video processing timed out. "
+                "Please try a shorter video."
+            )
 
         except Exception as e:
-            st.error(f"Processing Error: {str(e)}")
 
-        finally:
-            # Keep output available until Streamlit reruns
-            # Download data is loaded into the download button.
-            pass
+            shutil.rmtree(
+                temp_dir,
+                ignore_errors=True
+            )
 
-# -----------------------------
+            st.error(
+                f"Processing Error: {str(e)}"
+            )
+
+# ---------------------------------
 # FOOTER
-# -----------------------------
+# ---------------------------------
 
 st.divider()
 
 st.caption(
-    "Reaction Video Maker | Powered by Streamlit and FFmpeg"
+    "Reaction Video Maker | Streamlit + FFmpeg + yt-dlp"
 )
